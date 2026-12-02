@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 
 /** What it asks for: who you are, your servers, channels and messages, your voice and your notifications; messages
- * drafted for you to send (never sent by it), your status, and themes and cosmetics made for you. */
+ * drafted for you to send, your status, and themes and cosmetics made for you; and (26 Nov) acting as you: messages
+ * sent, edited and deleted and reactions, and anything else you can do but your sign-in, keys and account's end. */
 export const SCOPES = [
 	"identify",
 	"rpc",
@@ -19,6 +20,8 @@ export const SCOPES = [
 	"messages.draft",
 	"rpc.status.write",
 	"creations.write",
+	"messages.write",
+	"act",
 ];
 
 const folder = () =>
@@ -88,6 +91,16 @@ export async function signIn(conn, {clientId, server, scopes = SCOPES}) {
 			granted = await conn.request("AUTHENTICATE", {access_token: kept.access_token});
 		} catch {}
 	}
+	// Another run of this tool (another agent's, at the same time) may have refreshed it first, which ends ours: Grumble
+	// keeps one sign-in per app. What it saved is used then.
+	if (!granted) {
+		const now = await load(server, clientId);
+		if (now?.access_token && now.access_token !== saved?.access_token) {
+			try {
+				granted = await conn.request("AUTHENTICATE", {access_token: now.access_token});
+			} catch {}
+		}
+	}
 	if (granted) {
 		const asked = new Set(saved?.asked ?? granted.scopes ?? []);
 		if (!scopes.some((s) => !asked.has(s))) return granted;
@@ -100,6 +113,8 @@ export async function signIn(conn, {clientId, server, scopes = SCOPES}) {
 			return granted;
 		}
 	}
-	await forget(server, clientId);
+	// (what was saved stays until a new sign-in is saved over it: unanswered, or told no, it isn't lost. Grumble answers
+	// on its own if you've let this tool in before, 25 Nov: "i shoudlnt need to allow mcp each tim eif ive already
+	// accepted it")
 	return ask(conn, {clientId, server, scopes});
 }

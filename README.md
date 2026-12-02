@@ -1,15 +1,18 @@
 # grumble-mcp
 
 Use [Grumble](https://grumble.gg) from your coding agent. Claude Code, Cursor, VS Code, Codex or any other agent that
-speaks MCP can read your servers, channels, DMs and messages, search them, see what's unread, keep an eye on channels,
-see your notifications, join voice or mute you, set your status, write messages for you to send, and make themes and
-cosmetics for you, through the Grumble desktop app on your computer.
+speaks MCP can do what you can do in Grumble, as you: read your servers, channels, DMs and messages, search them, see
+what's unread, keep an eye on channels, see your notifications, send, edit and delete messages and react, join voice or
+mute you, set your status, make themes and cosmetics, and anything else you can do there, through the Grumble desktop
+app on your computer.
 
 It only talks to the Grumble app on the same computer. The first time it's used, Grumble asks you in its window what
 it may do. You can take that back any time in Grumble's Settings, Authorised apps.
 
-It never sends anything as you. A message it writes goes in the conversation's message box in Grumble, and it's sent
-only when you send it. What it makes is saved as yours, seen only by you until you share it in Discover yourself.
+What it sends shows as sent by you. Messages and reactions go through the Grumble app's own code, so an encrypted
+conversation's are sealed on your computer as yours are. It can't touch how you sign in, your password, your encryption
+keys or deleting your account. If you'd rather send a message yourself, it can put one in the message box for you
+instead. What it makes is saved as yours, seen only by you until you share it in Discover yourself.
 
 ## Set it up
 
@@ -48,6 +51,10 @@ press Allow.
 | `grumble_set_voice` | Mutes or deafens you |
 | `grumble_unread` | Conversations with messages you haven't read, mentions of you first |
 | `grumble_search` | Searches a server's or a DM's messages (encrypted ones searched on your computer) |
+| `grumble_send` | Sends a message as you, with a reply and files if you like |
+| `grumble_edit` / `grumble_delete` | Changes or deletes a message of yours (or deletes anyone's where you manage messages) |
+| `grumble_react` / `grumble_unreact` | Adds or takes off your reaction (`grumble_read` shows reactions, yours marked) |
+| `grumble_request` | Anything else you can do, as a request to Grumble's API (settings, friends, servers, channels and the rest) |
 | `grumble_draft` | Writes a message (and attaches files) in a conversation's message box, for you to send |
 | `grumble_status` / `grumble_set_status` | Your status and custom status |
 | `grumble_make_theme` | Makes a colour theme from five colours |
@@ -65,8 +72,8 @@ It connects to the Grumble app over the same local connection Discord's apps use
 yes, it signs in with PKCE, without a client secret. Its token is kept on your computer, readable only by you, in
 `~/.config/grumble-mcp` (`%APPDATA%\grumble-mcp` on Windows). Delete that folder to sign it out here too.
 
-If you set it up before it could write drafts, set your status or make things, Grumble asks you once about those.
-Say no and it carries on as it was.
+If you set it up before it could do some of these, Grumble asks you once about the new ones. Say no and it carries on
+as it was.
 
 ## Settings
 

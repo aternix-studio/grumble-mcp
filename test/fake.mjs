@@ -33,9 +33,9 @@ export async function fakeGrumble(dir) {
 	for (const f of fs.readdirSync(dir)) if (f.startsWith("discord-ipc-")) fs.rmSync(path.join(dir, f));
 	const seen = {authorize: 0, challenges: [], commands: [], args: {}};
 	// each token's scopes; `grant` (when set) is what the next AUTHORIZE grants, whatever's asked; `refuse` says no to
-	// it; `old` is a Grumble before its own commands
+	// it; `old` is a Grumble before its own commands; `onRefresh` runs as a refresh arrives (another run saving its own)
 	const tokens = new Map();
-	const how = {grant: null, refuse: false, old: false};
+	const how = {grant: null, refuse: false, old: false, onRefresh: null};
 	let code = null;
 	const me = {id: "42", username: "wren", global_name: "Wren", discriminator: "0", avatar: null, bot: false};
 	const sockets = new Set();
@@ -80,7 +80,7 @@ export async function fakeGrumble(dir) {
 						type: a.channel_id === "500" ? 1 : 0,
 						messages: [
 							{id: "1", content: "morning", author: me, timestamp: "2026-11-11T08:00:00.000Z", attachments: []},
-							{id: "2", content: "look at this", author: {id: "7", username: "squish_mishu", global_name: "Squish"}, timestamp: "2026-11-11T08:01:00.000Z", attachments: [{filename: "building.mp4", index: 0}, {filename: "shot.png", index: 1}]},
+							{id: "2", content: "look at this", author: {id: "7", username: "squish_mishu", global_name: "Squish"}, timestamp: "2026-11-11T08:01:00.000Z", attachments: [{filename: "building.mp4", index: 0}, {filename: "shot.png", index: 1}], reactions: [{emoji: {id: null, name: "✅"}, count: 2, me: true}, {emoji: {id: "9", name: "pug"}, count: 1, me: false}]},
 						],
 					});
 				case "SUBSCRIBE":
@@ -101,7 +101,7 @@ export async function fakeGrumble(dir) {
 					return reply({mute: !!a.mute, deaf: !!a.deaf});
 			}
 			// Grumble's own
-			const ours = {GET_UNREAD: "rpc", SEARCH_MESSAGES: "messages.read", DRAFT_MESSAGE: "messages.draft", GET_STATUS: "rpc", SET_STATUS: "rpc.status.write", CREATE_CREATION: "creations.write", GET_CREATIONS: "creations.write", OPEN_CREATION: "creations.write", GET_ATTACHMENT: "messages.read"};
+			const ours = {GET_UNREAD: "rpc", SEARCH_MESSAGES: "messages.read", DRAFT_MESSAGE: "messages.draft", GET_STATUS: "rpc", SET_STATUS: "rpc.status.write", CREATE_CREATION: "creations.write", GET_CREATIONS: "creations.write", OPEN_CREATION: "creations.write", GET_ATTACHMENT: "messages.read", SEND_MESSAGE: "messages.write", EDIT_MESSAGE: "messages.write", DELETE_MESSAGE: "messages.write", ADD_REACTION: "messages.write", REMOVE_REACTION: "messages.write", API_REQUEST: "act"};
 			if (f.cmd in ours && !how.old) {
 				if (!scopes.includes(ours[f.cmd])) return refuse(4006, "Not authenticated or invalid scope");
 				seen.args[f.cmd] = a;
@@ -131,6 +131,20 @@ export async function fakeGrumble(dir) {
 						return reply({creations: [{id: "77", kind: "theme", name: "Ember Night", status: "draft"}, {id: "78", kind: "decoration", name: "Leaf Ring", status: "pending", review_note: null}]});
 					case "OPEN_CREATION":
 						return reply({id: a.id, kind: "theme", name: "Ember Night", status: "draft"});
+					// acting as you (the app's own refusals as it gives them)
+					case "SEND_MESSAGE":
+						return reply({sent: true, message_id: "10"});
+					case "EDIT_MESSAGE":
+						return reply({edited: true});
+					case "DELETE_MESSAGE":
+						return reply({deleted: true});
+					case "ADD_REACTION":
+						return a.emoji === "tick" ? refuse(4000, "Not an emoji: give the emoji itself, or a server's as name:id") : reply({reacted: true, changed: a.emoji !== "✅"});
+					case "REMOVE_REACTION":
+						return reply({reacted: false, changed: true});
+					case "API_REQUEST":
+						if (a.path === "/users/@me/delete") return refuse(4000, "Disabling or deleting your account stays yours to do");
+						return reply({data: a.method === "GET" ? {id: "42", username: "wren"} : null});
 				}
 			}
 			refuse(4002, `Unknown command: ${f.cmd}`);
@@ -151,6 +165,7 @@ export async function fakeGrumble(dir) {
 				const right = code && f.code === code.value && createHash("sha256").update(f.code_verifier ?? "").digest("base64url") === code.challenge;
 				return right ? ok({access_token: `access-${code.value}`, refresh_token: `refresh-${code.value}`, scope: code.scopes.join(" ")}, code.scopes) : no();
 			}
+			if (f.grant_type === "refresh_token") how.onRefresh?.();
 			if (f.grant_type === "refresh_token" && f.refresh_token?.startsWith("refresh-")) return ok({access_token: `${f.refresh_token}-again`, refresh_token: `${f.refresh_token}-r`, scope: ""}, code?.scopes ?? []);
 			no();
 		});

@@ -39,7 +39,9 @@ test("a coding agent uses Grumble through grumble-mcp", async () => {
 			[
 				"grumble_attachment",
 				"grumble_channels",
+				"grumble_delete",
 				"grumble_draft",
+				"grumble_edit",
 				"grumble_join_voice",
 				"grumble_leave_voice",
 				"grumble_make_cosmetic",
@@ -50,12 +52,16 @@ test("a coding agent uses Grumble through grumble-mcp", async () => {
 				"grumble_notifications",
 				"grumble_open",
 				"grumble_open_creation",
+				"grumble_react",
 				"grumble_read",
+				"grumble_request",
 				"grumble_search",
+				"grumble_send",
 				"grumble_servers",
 				"grumble_set_status",
 				"grumble_set_voice",
 				"grumble_status",
+				"grumble_unreact",
 				"grumble_unread",
 				"grumble_voice",
 				"grumble_watch",
@@ -69,7 +75,7 @@ test("a coding agent uses Grumble through grumble-mcp", async () => {
 		assert.equal(fake.seen.authorize, 1);
 		assert.equal(fake.seen.challenges[0].method, "S256");
 		assert.equal(fake.seen.challenges[0].challenge.length, 43);
-		assert.deepEqual(fake.seen.challenges[0].scopes, ["identify", "rpc", "messages.read", "rpc.voice.read", "rpc.voice.write", "rpc.notifications.read", "messages.draft", "rpc.status.write", "creations.write"]);
+		assert.deepEqual(fake.seen.challenges[0].scopes, ["identify", "rpc", "messages.read", "rpc.voice.read", "rpc.voice.write", "rpc.notifications.read", "messages.draft", "rpc.status.write", "creations.write", "messages.write", "act"]);
 		// the token's kept for you alone
 		const saved = fs.readdirSync(path.join(config, "grumble-mcp"));
 		assert.equal(saved.length, 1);
@@ -100,7 +106,7 @@ test("a coding agent uses Grumble through grumble-mcp", async () => {
 
 		// what's attached, by its place: a picture to look at, words as words, anything else saved here (23 Nov: "u should
 		// be abel to do absolutely everything i can do and see thru the mcp")
-		assert.match((await call("grumble_read", {channel_id: "200"})).text, /look at this \[attached: building\.mp4 #0, shot\.png #1\] \(2\)/);
+		assert.match((await call("grumble_read", {channel_id: "200"})).text, /look at this \[attached: building\.mp4 #0, shot\.png #1\] \{.*\} \(2\)/);
 		const pic = await client.callTool({name: "grumble_attachment", arguments: {channel_id: "200", message_id: "2", index: 1}});
 		assert.equal(pic.content[1].type, "image");
 		assert.equal(pic.content[1].mimeType, "image/png");
@@ -148,6 +154,26 @@ test("a coding agent uses Grumble through grumble-mcp", async () => {
 		assert.match(mine, /77 {2}theme {2}Ember Night {2}\(only yours\)/);
 		assert.match(mine, /78 {2}decoration {2}Leaf Ring {2}\(waiting for the safety team's look\)/);
 		assert.match((await call("grumble_open_creation", {id: "77"})).text, /Showing "Ember Night" in Grumble/);
+
+		// acting as you (26 Nov: "mpc should be able to do EVERYTHING im able to do"): reactions seen, yours marked;
+		// sent, edited, deleted and reacted as you; and anything else asked of the app, but what stays yours
+		assert.match((await call("grumble_read", {channel_id: "200"})).text, /look at this \[attached: building\.mp4 #0, shot\.png #1\] \{✅ 2 \(yours\), pug:9 1\} \(2\)/);
+		assert.match((await call("grumble_send", {channel_id: "200", content: "fixed in 0.1.151", reply_to: "2", files: [notes]})).text, /^Sent \(10\)\.$/);
+		assert.deepEqual(fake.seen.args.SEND_MESSAGE, {channel_id: "200", content: "fixed in 0.1.151", reply_to: "2", files: [{name: "notes.txt", type: "text/plain", data: Buffer.from("hello").toString("base64")}]});
+		assert.match((await call("grumble_edit", {channel_id: "200", message_id: "10", content: "fixed in 0.1.152"})).text, /^Edited\.$/);
+		assert.match((await call("grumble_react", {channel_id: "200", message_id: "2", emoji: "👍"})).text, /^Reacted 👍\.$/);
+		assert.match((await call("grumble_react", {channel_id: "200", message_id: "2", emoji: "✅"})).text, /already there/);
+		const notEmoji = await call("grumble_react", {channel_id: "200", message_id: "2", emoji: "tick"});
+		assert.equal(notEmoji.error, true);
+		assert.match(notEmoji.text, /Not an emoji/);
+		assert.match((await call("grumble_unreact", {channel_id: "200", message_id: "2", emoji: "👍"})).text, /Took your 👍 off/);
+		assert.match((await call("grumble_delete", {channel_id: "200", message_id: "10"})).text, /^Deleted\.$/);
+		assert.match((await call("grumble_request", {method: "GET", path: "/users/@me"})).text, /"username": "wren"/);
+		assert.match((await call("grumble_request", {method: "PATCH", path: "/users/@me/settings", body: {theme: "dark"}})).text, /^Done\.$/);
+		assert.deepEqual(fake.seen.args.API_REQUEST, {method: "PATCH", path: "/users/@me/settings", body: {theme: "dark"}});
+		const kept2 = await call("grumble_request", {method: "POST", path: "/users/@me/delete"});
+		assert.equal(kept2.error, true);
+		assert.match(kept2.text, /stays yours to do/);
 
 		// Grumble restarted: it connects again by itself, with the same sign-in, watching what it watched
 		fake.dropEveryone();
@@ -207,6 +233,8 @@ test("new permissions are asked for once, and an older Grumble is told to update
 		a = await agent(fake);
 		assert.match((await a.call("grumble_servers")).text, /Night Owls/);
 		assert.match((await a.call("grumble_make_theme", {name: "Ember", colors: {accent: "#e07a5f", background: "#2b2a33", panel: "#24232b", rail: "#1c1b22", text: "#eceaf2"}})).text, /didn't let this tool make themes/);
+		assert.match((await a.call("grumble_send", {channel_id: "200", content: "hi"})).text, /didn't let this tool send messages as you/);
+		assert.match((await a.call("grumble_request", {method: "GET", path: "/users/@me"})).text, /didn't let this tool act as you/);
 		await a.client.close();
 		const asked = fake.seen.authorize;
 		a = await agent(fake);
@@ -245,4 +273,46 @@ test("without Grumble running, it says so plainly", async () => {
 	assert.equal(r.isError, true);
 	assert.match(r.content[0].text, /desktop app isn't running/);
 	await client.close();
+});
+
+// A saved sign-in Grumble no longer takes (another run of the tool refreshed it, which ends this one's: Grumble keeps one
+// per app) is read again before asking, and what's saved isn't thrown away while it asks: unanswered, it's still there
+// for next time (25 Nov: "i shoudlnt need to allow mcp each tim eif ive already accepted it ... it should just persist").
+test("a sign-in another run refreshed is used, and a saved one isn't lost while it asks", async () => {
+	fs.rmSync(config, {recursive: true, force: true});
+	const fake = await fakeGrumble(run);
+	const saved = () => {
+		const dir = path.join(config, "grumble-mcp");
+		return path.join(dir, fs.readdirSync(dir)[0]);
+	};
+	try {
+		let a = await agent(fake);
+		await a.call("grumble_whoami");
+		await a.client.close();
+		assert.equal(fake.seen.authorize, 1);
+		const good = JSON.parse(fs.readFileSync(saved(), "utf8"));
+
+		// this run's tokens are dead (another run refreshed first), and by the time it notices, that run has saved its
+		// own: the file is read again and used, with no question
+		const stale = {...good, access_token: "dead", refresh_token: "used-up", expires_at: Date.now() + 86_400_000};
+		fs.writeFileSync(saved(), JSON.stringify(stale));
+		// (the tool runs in its own process: the other run's save lands as this one's refresh is refused)
+		fake.how.onRefresh = () => fs.writeFileSync(saved(), JSON.stringify(good));
+		a = await agent(fake);
+		assert.match((await a.call("grumble_whoami")).text, /Signed in as Wren/);
+		assert.equal(fake.seen.authorize, 1, "not asked again");
+		await a.client.close();
+		fake.how.onRefresh = null;
+
+		// dead tokens and nobody to answer: asked, refused, and the file is still there
+		fs.writeFileSync(saved(), JSON.stringify(stale));
+		fake.how.refuse = true;
+		a = await agent(fake);
+		assert.equal((await a.call("grumble_whoami")).error, true);
+		await a.client.close();
+		assert.equal(fake.seen.authorize, 2);
+		assert.ok(fs.existsSync(saved()), "the saved sign-in is kept");
+	} finally {
+		fake.close();
+	}
 });

@@ -1,6 +1,8 @@
-// What a coding agent can do in Grumble through this tool: everything you let it do when Grumble asked you, as you.
-// It never sends anything as you (Grumble's developer terms keep automating to bots): a message is drafted in the box
-// for you to send.
+// What a coding agent can do in Grumble through this tool: everything you let it do when Grumble asked you, as you
+// (26 Nov: "mpc should be able to do EVERYTHING im able to do"). Sending, editing and deleting messages and reacting go
+// through the desktop app's own code, so encrypted conversations stay encrypted; anything else is a request the app
+// makes for you, but signing in, your password, deleting your account and your keys. A message can still be drafted
+// in the box for you to send yourself.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +18,10 @@ export function line(m) {
 	const files = (m.attachments ?? []).map((a, i) => (a.filename ? `${a.filename} #${a.index ?? i}` : "")).filter(Boolean);
 	const extra = files.length ? ` [attached: ${files.join(", ")}]` : "";
 	const embeds = (m.embeds ?? []).length && !m.content ? " [a link or embed]" : "";
-	return `[${when(m.timestamp)}] ${nameOf(m.author)}: ${m.content || ""}${extra}${embeds}`.trim();
+	// (its reactions, yours marked: 26 Nov)
+	const reacted = (m.reactions ?? []).map((r) => `${r.emoji.id ? `${r.emoji.name}:${r.emoji.id}` : r.emoji.name} ${r.count}${r.me ? " (yours)" : ""}`);
+	const reactions = reacted.length ? ` {${reacted.join(", ")}}` : "";
+	return `[${when(m.timestamp)}] ${nameOf(m.author)}: ${m.content || ""}${extra}${embeds}${reactions}`.trim();
 }
 
 const MOST = 10 * 1024 * 1024;
@@ -165,6 +170,103 @@ export function registerTools(server, grumble) {
 			}
 			await newer("DRAFT_MESSAGE", {channel_id, content, files: attached}, {timeout: 60_000});
 			return text(`It's in the message box in Grumble${attached.length ? `, with ${attached.length} file${attached.length === 1 ? "" : "s"}` : ""}, for you to send.`);
+		},
+		false,
+	);
+
+	// ---- acting as you (26 Nov: "mpc should be able to do EVERYTHING im able to do")
+
+	/** Files on this computer, as the app takes them. */
+	const filesOf = async (files) => {
+		const attached = [];
+		let total = 0;
+		for (const p of files) {
+			const data = await fs.readFile(p);
+			total += data.length;
+			if (total > MOST) throw new Error("Those files are too big together (10 MB at most).");
+			attached.push({name: path.basename(p), type: typeOf(p), data: data.toString("base64")});
+		}
+		return attached;
+	};
+	const emoji = z.string().min(1).max(100).describe('The emoji itself (e.g. "✅"), or a server\'s as name:id');
+
+	tool(
+		"grumble_send",
+		"Sends a message as you, in a channel, thread or DM (encrypted ones sealed on your computer by Grumble, as when you send one): its words, a reply to a message, and files.",
+		{
+			channel_id: id,
+			content: z.string().max(4000).optional().describe("The message's words"),
+			reply_to: id.optional().describe("The id of the message it answers"),
+			files: z.array(z.string()).max(10).optional().describe("Paths of files on this computer to attach (10 MB at most in all)"),
+		},
+		async ({channel_id, content = "", reply_to, files = []}) => {
+			if (!grumble.may("messages.write")) return text(notAllowed("send messages as you"));
+			const r = await newer("SEND_MESSAGE", {channel_id, content, ...(reply_to ? {reply_to} : {}), files: await filesOf(files)}, {timeout: 120_000});
+			return text(`Sent${r.message_id ? ` (${r.message_id})` : ""}.`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_edit",
+		"Changes the words of a message of yours (sealed again if it's encrypted).",
+		{channel_id: id, message_id: id, content: z.string().min(1).max(4000).describe("Its new words")},
+		async ({channel_id, message_id, content}) => {
+			if (!grumble.may("messages.write")) return text(notAllowed("edit messages as you"));
+			await newer("EDIT_MESSAGE", {channel_id, message_id, content}, {timeout: 60_000});
+			return text("Edited.");
+		},
+		false,
+	);
+
+	tool(
+		"grumble_delete",
+		"Deletes a message: yours, or anyone's where you may manage messages. It can't be undone.",
+		{channel_id: id, message_id: id},
+		async ({channel_id, message_id}) => {
+			if (!grumble.may("messages.write")) return text(notAllowed("delete messages as you"));
+			await newer("DELETE_MESSAGE", {channel_id, message_id}, {timeout: 60_000});
+			return text("Deleted.");
+		},
+		false,
+	);
+
+	tool(
+		"grumble_react",
+		"Adds your reaction to a message, as clicking an emoji under it does (nothing changes if it's already yours). grumble_read shows each message's reactions, yours marked.",
+		{channel_id: id, message_id: id, emoji},
+		async ({channel_id, message_id, emoji}) => {
+			if (!grumble.may("messages.write")) return text(notAllowed("react as you"));
+			const r = await newer("ADD_REACTION", {channel_id, message_id, emoji}, {timeout: 60_000});
+			return text(r.changed ? `Reacted ${emoji}.` : `Your ${emoji} was already there.`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_unreact",
+		"Takes your reaction off a message.",
+		{channel_id: id, message_id: id, emoji},
+		async ({channel_id, message_id, emoji}) => {
+			if (!grumble.may("messages.write")) return text(notAllowed("react as you"));
+			const r = await newer("REMOVE_REACTION", {channel_id, message_id, emoji}, {timeout: 60_000});
+			return text(r.changed ? `Took your ${emoji} off.` : `There was no ${emoji} of yours on it.`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_request",
+		"Anything else you can do in Grumble, as you: a request to Grumble's API (Discord's shapes, docs at grumble.gg/developers/docs), made by the desktop app for you. For example PATCH /users/@me/settings, PUT /users/@me/relationships/{id}, POST /guilds/{id}/channels. Never your keys, signing in, your password or deleting your account. Messages and reactions go through grumble_send and grumble_react, which keep encrypted ones encrypted.",
+		{
+			method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+			path: z.string().min(2).max(500).describe("The API path, e.g. /users/@me"),
+			body: z.record(z.string(), z.unknown()).optional().describe("The JSON body, if any"),
+		},
+		async ({method, path: at, body}) => {
+			if (!grumble.may("act")) return text(notAllowed("act as you"));
+			const r = await newer("API_REQUEST", {method, path: at, ...(body ? {body} : {})}, {timeout: 120_000});
+			return text(r.data === null || r.data === undefined ? "Done." : JSON.stringify(r.data, null, 1).slice(0, 100_000));
 		},
 		false,
 	);
