@@ -39,6 +39,10 @@ export function registerTools(server, grumble) {
 		grumble.ask(cmd, args, opts).catch((e) => {
 			throw /Unknown command|Not supported/.test(e?.message ?? "") ? new Error("This needs a newer Grumble: update the app (it updates itself when it starts).") : e;
 		});
+	const can = async (scope) => {
+		await grumble.conn();
+		return grumble.may(scope);
+	};
 	const tool = (name, description, inputSchema, run, readOnly = true) =>
 		server.registerTool(name, {description, inputSchema, annotations: {readOnlyHint: readOnly, openWorldHint: false}}, async (args) => {
 			try {
@@ -79,7 +83,7 @@ export function registerTools(server, grumble) {
 			before: id.optional().describe("Read the messages before this one (its id, shown in brackets in what this returns)"),
 		},
 		async ({channel_id, limit = 30, before}) => {
-			if (!grumble.may("messages.read")) return text(notAllowed("read messages"));
+			if (!(await can("messages.read"))) return text(notAllowed("read messages"));
 			const c = await grumble.ask("GET_CHANNEL", {channel_id, ...(before ? {before} : {})}, {timeout: 60_000});
 			const msgs = (c.messages ?? []).slice(-limit);
 			const head = `${KINDS[c.type] ?? "channel"} ${c.name ? `#${c.name}` : ""} (${c.id})`;
@@ -103,7 +107,7 @@ export function registerTools(server, grumble) {
 			index: z.number().int().min(0).max(9).optional().describe("Which of the message's files, from 0 (0 if not said)"),
 		},
 		async ({channel_id, message_id, index = 0}) => {
-			if (!grumble.may("messages.read")) return text(notAllowed("read messages"));
+			if (!(await can("messages.read"))) return text(notAllowed("read messages"));
 			const f = await newer("GET_ATTACHMENT", {channel_id, message_id, index}, {timeout: 120_000});
 			const type = f.content_type ?? "application/octet-stream";
 			const about = `${f.filename} (${type}, ${f.size < 1024 ? `${f.size} bytes` : `${Math.round(f.size / 1024)} KB`})`;
@@ -143,7 +147,7 @@ export function registerTools(server, grumble) {
 			page: z.number().int().min(0).optional().describe("Which page of results, from 0"),
 		},
 		async ({query, server_id, channel_id, page = 0}) => {
-			if (!grumble.may("messages.read")) return text(notAllowed("read messages"));
+			if (!(await can("messages.read"))) return text(notAllowed("read messages"));
 			const r = await newer("SEARCH_MESSAGES", {query, guild_id: server_id, channel_id, page}, {timeout: 60_000});
 			if (!r.messages.length) return text("Nothing found.");
 			return text(`${r.total} found (page ${page + 1} of ${Math.max(1, Math.ceil(r.total / 25))}):\n${r.messages.map((m) => `${m.channel_name ? `#${m.channel_name} ` : ""}${line(m)} (${m.id} in ${m.channel_id})`).join("\n")}`);
@@ -159,7 +163,7 @@ export function registerTools(server, grumble) {
 			files: z.array(z.string()).max(10).optional().describe("Paths of files on this computer to attach (10 MB at most in all)"),
 		},
 		async ({channel_id, content = "", files = []}) => {
-			if (!grumble.may("messages.draft")) return text(notAllowed("draft messages"));
+			if (!(await can("messages.draft"))) return text(notAllowed("draft messages"));
 			const attached = [];
 			let total = 0;
 			for (const p of files) {
@@ -200,7 +204,7 @@ export function registerTools(server, grumble) {
 			files: z.array(z.string()).max(10).optional().describe("Paths of files on this computer to attach (10 MB at most in all)"),
 		},
 		async ({channel_id, content = "", reply_to, files = []}) => {
-			if (!grumble.may("messages.write")) return text(notAllowed("send messages as you"));
+			if (!(await can("messages.write"))) return text(notAllowed("send messages as you"));
 			const r = await newer("SEND_MESSAGE", {channel_id, content, ...(reply_to ? {reply_to} : {}), files: await filesOf(files)}, {timeout: 120_000});
 			return text(`Sent${r.message_id ? ` (${r.message_id})` : ""}.`);
 		},
@@ -212,7 +216,7 @@ export function registerTools(server, grumble) {
 		"Changes the words of a message of yours (sealed again if it's encrypted).",
 		{channel_id: id, message_id: id, content: z.string().min(1).max(4000).describe("Its new words")},
 		async ({channel_id, message_id, content}) => {
-			if (!grumble.may("messages.write")) return text(notAllowed("edit messages as you"));
+			if (!(await can("messages.write"))) return text(notAllowed("edit messages as you"));
 			await newer("EDIT_MESSAGE", {channel_id, message_id, content}, {timeout: 60_000});
 			return text("Edited.");
 		},
@@ -224,7 +228,7 @@ export function registerTools(server, grumble) {
 		"Deletes a message: yours, or anyone's where you may manage messages. It can't be undone.",
 		{channel_id: id, message_id: id},
 		async ({channel_id, message_id}) => {
-			if (!grumble.may("messages.write")) return text(notAllowed("delete messages as you"));
+			if (!(await can("messages.write"))) return text(notAllowed("delete messages as you"));
 			await newer("DELETE_MESSAGE", {channel_id, message_id}, {timeout: 60_000});
 			return text("Deleted.");
 		},
@@ -236,7 +240,7 @@ export function registerTools(server, grumble) {
 		"Adds your reaction to a message, as clicking an emoji under it does (nothing changes if it's already yours). grumble_read shows each message's reactions, yours marked.",
 		{channel_id: id, message_id: id, emoji},
 		async ({channel_id, message_id, emoji}) => {
-			if (!grumble.may("messages.write")) return text(notAllowed("react as you"));
+			if (!(await can("messages.write"))) return text(notAllowed("react as you"));
 			const r = await newer("ADD_REACTION", {channel_id, message_id, emoji}, {timeout: 60_000});
 			return text(r.changed ? `Reacted ${emoji}.` : `Your ${emoji} was already there.`);
 		},
@@ -248,7 +252,7 @@ export function registerTools(server, grumble) {
 		"Takes your reaction off a message.",
 		{channel_id: id, message_id: id, emoji},
 		async ({channel_id, message_id, emoji}) => {
-			if (!grumble.may("messages.write")) return text(notAllowed("react as you"));
+			if (!(await can("messages.write"))) return text(notAllowed("react as you"));
 			const r = await newer("REMOVE_REACTION", {channel_id, message_id, emoji}, {timeout: 60_000});
 			return text(r.changed ? `Took your ${emoji} off.` : `There was no ${emoji} of yours on it.`);
 		},
@@ -264,7 +268,7 @@ export function registerTools(server, grumble) {
 			body: z.record(z.string(), z.unknown()).optional().describe("The JSON body, if any"),
 		},
 		async ({method, path: at, body}) => {
-			if (!grumble.may("act")) return text(notAllowed("act as you"));
+			if (!(await can("act"))) return text(notAllowed("act as you"));
 			const r = await newer("API_REQUEST", {method, path: at, ...(body ? {body} : {})}, {timeout: 120_000});
 			return text(r.data === null || r.data === undefined ? "Done." : JSON.stringify(r.data, null, 1).slice(0, 100_000));
 		},
@@ -285,7 +289,7 @@ export function registerTools(server, grumble) {
 			emoji: z.string().max(32).optional().describe("An emoji to go with it"),
 		},
 		async ({status, custom_status, emoji}) => {
-			if (!grumble.may("rpc.status.write")) return text(notAllowed("set your status"));
+			if (!(await can("rpc.status.write"))) return text(notAllowed("set your status"));
 			const s = await newer("SET_STATUS", {...(status ? {status} : {}), ...(custom_status === undefined ? {} : {custom_status, emoji})});
 			return text(`You're ${STATUS[s.status] ?? s.status}${s.custom_status?.text ? `, with "${s.custom_status.text}"` : ""}.`);
 		},
@@ -304,7 +308,7 @@ export function registerTools(server, grumble) {
 			colors: z.object({accent: hex, background: hex, panel: hex, rail: hex, text: hex}),
 		},
 		async ({name, description = "", colors}) => {
-			if (!grumble.may("creations.write")) return text(notAllowed("make themes and cosmetics"));
+			if (!(await can("creations.write"))) return text(notAllowed("make themes and cosmetics"));
 			return text(made(await newer("CREATE_CREATION", {kind: "theme", name, description, colors})));
 		},
 		false,
@@ -330,7 +334,7 @@ export function registerTools(server, grumble) {
 			}),
 		},
 		async ({name, description = "", settings}) => {
-			if (!grumble.may("creations.write")) return text(notAllowed("make themes and cosmetics"));
+			if (!(await can("creations.write"))) return text(notAllowed("make themes and cosmetics"));
 			return text(made(await newer("CREATE_CREATION", {kind: "filter", name, description, settings})));
 		},
 		false,
@@ -346,7 +350,7 @@ export function registerTools(server, grumble) {
 			file: z.string().describe("The picture's path on this computer"),
 		},
 		async ({kind, name, description = "", file}) => {
-			if (!grumble.may("creations.write")) return text(notAllowed("make themes and cosmetics"));
+			if (!(await can("creations.write"))) return text(notAllowed("make themes and cosmetics"));
 			const type = typeOf(file);
 			if (!/^image\/(png|jpeg|gif|webp)$/.test(type)) return text("The picture has to be a PNG, JPEG, GIF or WebP.");
 			const data = await fs.readFile(file);
@@ -358,7 +362,7 @@ export function registerTools(server, grumble) {
 	);
 
 	tool("grumble_my_creations", "Your themes, filters and cosmetics: their ids, kinds, names and where each is at (draft, waiting for the safety team's look, shared, turned down).", {}, async () => {
-		if (!grumble.may("creations.write")) return text(notAllowed("make themes and cosmetics"));
+		if (!(await can("creations.write"))) return text(notAllowed("make themes and cosmetics"));
 		const {creations} = await newer("GET_CREATIONS");
 		if (!creations.length) return text("You haven't made any yet.");
 		return text(creations.map((c) => `${c.id}  ${c.kind}  ${c.name}  (${WHERE[c.status] ?? c.status}${c.taken_out ? ", taken out by the safety team" : ""}${c.review_note ? `: ${c.review_note}` : ""})`).join("\n"));
@@ -369,7 +373,7 @@ export function registerTools(server, grumble) {
 		"Shows one of your themes, filters or cosmetics in Grumble's window, where you can use or wear it, change it, and share it in Discover.",
 		{id},
 		async ({id}) => {
-			if (!grumble.may("creations.write")) return text(notAllowed("make themes and cosmetics"));
+			if (!(await can("creations.write"))) return text(notAllowed("make themes and cosmetics"));
 			const c = await newer("OPEN_CREATION", {id});
 			return text(`Showing "${c.name}" in Grumble.`);
 		},
@@ -405,7 +409,7 @@ export function registerTools(server, grumble) {
 	});
 
 	tool("grumble_voice", "Which voice channel you're in, if any, who's there, and whether you're muted or deafened.", {}, async () => {
-		const [where, settings] = await Promise.all([grumble.ask("GET_SELECTED_VOICE_CHANNEL"), grumble.may("rpc.voice.read") ? grumble.ask("GET_VOICE_SETTINGS") : null]);
+		const [where, settings] = await Promise.all([grumble.ask("GET_SELECTED_VOICE_CHANNEL"), (await can("rpc.voice.read")) ? grumble.ask("GET_VOICE_SETTINGS") : null]);
 		const people = (where?.voice_states ?? []).map((v) => v.nick ?? nameOf(v.user)).join(", ");
 		const you = settings ? ` You're ${settings.mute ? "muted" : "not muted"}${settings.deaf ? " and deafened" : ""}.` : "";
 		return text(where ? `In ${where.name} (${where.id})${people ? ` with ${people}` : ""}.${you}` : `Not in a voice channel.${you}`);
