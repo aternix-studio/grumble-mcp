@@ -79,7 +79,7 @@ export async function fakeGrumble(dir) {
 						name: a.channel_id === "500" ? "" : "general",
 						type: a.channel_id === "500" ? 1 : 0,
 						messages: [
-							{id: "1", content: "morning", author: me, timestamp: "2026-11-11T08:00:00.000Z", attachments: []},
+							{id: "1", content: "morning", author: me, timestamp: "2026-11-11T08:00:00.000Z", attachments: [], ...(a.channel_id === "500" ? {thread: {id: "501", name: "Printer plans", message_count: 3, archived: false}} : {})},
 							{id: "2", content: "look at this", author: {id: "7", username: "squish_mishu", global_name: "Squish"}, timestamp: "2026-11-11T08:01:00.000Z", attachments: [{filename: "building.mp4", index: 0}, {filename: "shot.png", index: 1}], reactions: [{emoji: {id: null, name: "✅"}, count: 2, me: true}, {emoji: {id: "9", name: "pug"}, count: 1, me: false}]},
 						],
 					});
@@ -101,11 +101,17 @@ export async function fakeGrumble(dir) {
 					return reply({mute: !!a.mute, deaf: !!a.deaf});
 			}
 			// Grumble's own
-			const ours = {GET_UNREAD: "rpc", SEARCH_MESSAGES: "messages.read", DRAFT_MESSAGE: "messages.draft", GET_STATUS: "rpc", SET_STATUS: "rpc.status.write", CREATE_CREATION: "creations.write", GET_CREATIONS: "creations.write", OPEN_CREATION: "creations.write", GET_ATTACHMENT: "messages.read", SEND_MESSAGE: "messages.write", EDIT_MESSAGE: "messages.write", DELETE_MESSAGE: "messages.write", ADD_REACTION: "messages.write", REMOVE_REACTION: "messages.write", API_REQUEST: "act"};
+			const ours = {GET_UNREAD: "rpc", SEARCH_MESSAGES: "messages.read", DRAFT_MESSAGE: "messages.draft", GET_STATUS: "rpc", SET_STATUS: "rpc.status.write", CREATE_CREATION: "creations.write", GET_CREATIONS: "creations.write", OPEN_CREATION: "creations.write", GET_ATTACHMENT: "messages.read", GET_THREADS: "messages.read", GET_PINS: "messages.read", CREATE_THREAD: "messages.write", SEND_MESSAGE: "messages.write", EDIT_MESSAGE: "messages.write", DELETE_MESSAGE: "messages.write", ADD_REACTION: "messages.write", REMOVE_REACTION: "messages.write", API_REQUEST: "act"};
 			if (f.cmd in ours && !how.old) {
 				if (!scopes.includes(ours[f.cmd])) return refuse(4006, "Not authenticated or invalid scope");
 				seen.args[f.cmd] = a;
 				switch (f.cmd) {
+					case "GET_THREADS":
+						return reply({channel_id: a.channel_id, channel_name: a.channel_id === "500" ? "Squish" : "general", total: 1, has_more: false, threads: [{id: "501", name: "Printer plans", type: 11, parent_id: a.channel_id, message_count: 3, archived: false, locked: false}]});
+					case "GET_PINS":
+						return reply({channel_id: a.channel_id, channel_name: "general", messages: [{id: "1", content: "morning", author: me, timestamp: "2026-11-11T08:00:00.000Z", attachments: []}]});
+					case "CREATE_THREAD":
+						return reply({id: "502", name: a.name, type: a.private ? 12 : 11, parent_id: a.channel_id, guild_id: a.channel_id === "500" ? null : "100", message_id: a.content ? "503" : null});
 					case "GET_UNREAD":
 						return reply({channels: [{id: "200", name: "general", type: 0, guild_id: "100", guild_name: "Night Owls", mentions: 2, muted: false}, {id: "500", name: "Squish", type: 1, guild_id: null, guild_name: null, mentions: 0, muted: true}]});
 					case "GET_ATTACHMENT": {
@@ -144,6 +150,14 @@ export async function fakeGrumble(dir) {
 						return reply({reacted: false, changed: true});
 					case "API_REQUEST":
 						if (a.path === "/users/@me/delete") return refuse(4000, "Disabling or deleting your account stays yours to do");
+						if (a.method === "POST" && a.path === "/guilds/100/channels") return reply({data: {id: "205", name: a.body?.name, type: a.body?.type ?? 0}});
+						if (a.method === "POST" && a.path === "/guilds") return reply({data: {id: "101", name: a.body?.name}});
+						if (a.method === "GET" && a.path === "/guilds/100/roles") return reply({data: [{id: "300", name: "Admins", color: 0xf47c3c, position: 2, hoist: true, mentionable: false, permissions: "8"}]});
+						if (a.method === "POST" && a.path === "/guilds/100/roles") return reply({data: {id: "301", name: a.body?.name}});
+						if (a.method === "GET" && a.path.startsWith("/guilds/100/members")) return reply({data: [{user: me, nick: "Chief", roles: ["300"]}]});
+						if (a.method === "POST" && a.path === "/channels/200/invites") return reply({data: {code: "owl123", channel: {id: "200"}, uses: 0, max_uses: 0}});
+						if (a.method === "GET" && a.path === "/guilds/100/invites") return reply({data: [{code: "owl123", channel: {id: "200"}, uses: 1, max_uses: 10}]});
+						if (a.method === "POST" && a.path === "/users/@me/channels") return reply({data: {id: "505", type: 1}});
 						return reply({data: a.method === "GET" ? {id: "42", username: "wren"} : null});
 				}
 			}

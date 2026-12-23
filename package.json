@@ -1,6 +1,6 @@
 {
   "name": "grumble-mcp",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Use Grumble from your coding agent, as you: read, search, send and react to messages, see what's unread, watch channels, see notifications, control voice, set your status, make themes and cosmetics, and anything else you can do, through the Grumble desktop app on your computer (MCP server).",
   "keywords": ["grumble", "mcp", "model-context-protocol", "claude", "cursor", "agent", "chat"],
   "homepage": "https://grumble.gg/developers/docs/#coding-agents",

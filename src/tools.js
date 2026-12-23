@@ -8,12 +8,13 @@ import os from "node:os";
 import path from "node:path";
 import {z} from "zod";
 
-const KINDS = {0: "text", 1: "DM", 2: "voice", 3: "group DM", 4: "category", 5: "announcements", 13: "stage", 15: "forum", 16: "media"};
+const KINDS = {0: "text", 1: "DM", 2: "voice", 3: "group DM", 4: "category", 5: "announcements", 10: "announcement thread", 11: "thread", 12: "private thread", 13: "stage", 15: "forum", 16: "media"};
+const CHANNEL_KIND_TO_TYPE = {text: 0, voice: 2, category: 4, announcements: 5, stage: 13, forum: 15, media: 16};
 const text = (t) => ({content: [{type: "text", text: t}]});
 const nameOf = (u) => (u ? (u.global_name && u.global_name !== u.username ? `${u.global_name} (@${u.username})` : `@${u.username}`) : "someone");
 const when = (iso) => (iso ? new Date(iso).toISOString().replace("T", " ").slice(0, 16) : "");
 
-/** A message as a line: when, who, what (and what's attached, each with its place for grumble_attachment). */
+/** A message as a line: when, who, what (attached files with #index, reactions, and any attached thread). */
 export function line(m) {
 	const files = (m.attachments ?? []).map((a, i) => (a.filename ? `${a.filename} #${a.index ?? i}` : "")).filter(Boolean);
 	const extra = files.length ? ` [attached: ${files.join(", ")}]` : "";
@@ -21,7 +22,10 @@ export function line(m) {
 	// (its reactions, yours marked: 26 Nov)
 	const reacted = (m.reactions ?? []).map((r) => `${r.emoji.id ? `${r.emoji.name}:${r.emoji.id}` : r.emoji.name} ${r.count}${r.me ? " (yours)" : ""}`);
 	const reactions = reacted.length ? ` {${reacted.join(", ")}}` : "";
-	return `[${when(m.timestamp)}] ${nameOf(m.author)}: ${m.content || ""}${extra}${embeds}${reactions}`.trim();
+	const thread = m.thread
+		? ` [thread: "${m.thread.name || "thread"}" (${m.thread.id}, ${m.thread.message_count ?? 0} ${m.thread.message_count === 1 ? "reply" : "replies"}${m.thread.archived ? ", archived" : ""})]`
+		: "";
+	return `[${when(m.timestamp)}] ${nameOf(m.author)}: ${m.content || ""}${extra}${embeds}${reactions}${thread}`.trim();
 }
 
 const MOST = 10 * 1024 * 1024;
@@ -66,17 +70,23 @@ export function registerTools(server, grumble) {
 
 	tool(
 		"grumble_channels",
-		'A server\'s channels (ids, names, kinds), or your DMs and group DMs with server_id "@me".',
+		'A server\'s channels and categories (ids, kinds, names, parent category and topic), or your DMs and group DMs with server_id "@me". To list threads inside any DM, text, or forum channel, use grumble_threads.',
 		{server_id: z.union([id, z.literal("@me")]).describe('A server id from grumble_servers, or "@me" for your DMs')},
 		async ({server_id}) => {
 			const {channels} = await grumble.ask("GET_CHANNELS", {guild_id: server_id});
-			return text(channels.length ? channels.map((c) => `${c.id}  ${KINDS[c.type] ?? c.type}  ${c.name}`).join("\n") : "No channels.");
+			return text(
+				channels.length
+					? channels
+							.map((c) => `${c.id}  ${KINDS[c.type] ?? c.type}  ${c.name}${c.parent_id ? `  [cat ${c.parent_id}]` : ""}${c.topic ? ` — ${c.topic}` : ""}`)
+							.join("\n")
+					: "No channels.",
+			);
 		},
 	);
 
 	tool(
 		"grumble_read",
-		"The latest messages in a channel or DM (up to 50), oldest first, encrypted ones opened as you see them. With before (a message id), the ones before it, to read further back.",
+		"The latest messages in a channel, thread, or DM (up to 50), oldest first, encrypted ones opened as you see them. Pass any thread id (from grumble_threads or [thread: ...] on a message) as channel_id to read a thread. On a forum or media channel, lists its posts. With before (a message id), reads further back.",
 		{
 			channel_id: id,
 			limit: z.number().int().min(1).max(50).optional().describe("How many (30 if not said)"),
@@ -96,6 +106,110 @@ export function registerTools(server, grumble) {
 				);
 			return text(msgs.length ? `${head}\n${msgs.map((m) => `${line(m)} (${m.id})`).join("\n")}` : `${head}: no ${before ? "earlier " : ""}messages.`);
 		},
+	);
+
+	tool(
+		"grumble_threads",
+		"Lists threads inside ANY channel — a DM, group DM, text channel, announcement channel, or forum — newest first, with encrypted thread names opened on this computer. Read any thread by passing its id to grumble_read.",
+		{
+			channel_id: id.describe("The parent channel, DM, group DM, or forum id"),
+			archived: z.enum(["all", "active", "archived"]).optional().describe("Filter by state (all if not said)"),
+			limit: z.number().int().min(1).max(25).optional().describe("How many (up to 25)"),
+			offset: z.number().int().min(0).optional().describe("Pagination offset (0 if not said)"),
+		},
+		async ({channel_id, archived = "all", limit = 25, offset = 0}) => {
+			if (!(await can("messages.read"))) return text(notAllowed("read messages"));
+			const r = await newer("GET_THREADS", {channel_id, archived, limit, offset}, {timeout: 60_000});
+			const list = r.threads ?? [];
+			const where = r.channel_name ? `${r.channel_name} (${r.channel_id})` : r.channel_id;
+			if (!list.length) return text(`No ${archived === "all" ? "" : `${archived} `}threads in ${where}.`);
+			const rows = list.map((t) => `${t.id}  ${t.name || "(untitled)"}  ${t.message_count} ${t.message_count === 1 ? "reply" : "replies"}${t.archived ? "  (archived)" : ""}${t.locked ? "  (locked)" : ""}`);
+			return text(`Threads in ${where} (${list.length} of ${r.total ?? list.length}, read any with grumble_read):\n${rows.join("\n")}`);
+		},
+	);
+
+	tool(
+		"grumble_create_thread",
+		"Starts a new thread in a DM, group DM, text channel, or forum (optionally attached to a message_id and with an opening message). Encrypted server and DM thread names and opening messages are sealed automatically on your computer.",
+		{
+			channel_id: id.describe("The parent channel, DM, group DM, or forum id"),
+			name: z.string().min(1).max(100).describe("The thread's title"),
+			message_id: id.optional().describe("Optional message id in channel_id to branch the thread from"),
+			content: z.string().max(4000).optional().describe("Optional opening message to post inside the new thread"),
+			private: z.boolean().optional().describe("Make it a private thread (server channels only, when not attached to a message)"),
+			auto_archive_duration: z.number().int().optional().describe("Minutes of inactivity before archiving (e.g. 60, 1440, 4320, 10080)"),
+		},
+		async ({channel_id, name, message_id, content, private: isPrivate, auto_archive_duration}) => {
+			if (!(await can("messages.write"))) return text(notAllowed("send messages as you"));
+			const r = await newer(
+				"CREATE_THREAD",
+				{
+					channel_id,
+					name,
+					...(message_id ? {message_id} : {}),
+					...(content ? {content} : {}),
+					...(isPrivate !== undefined ? {private: isPrivate} : {}),
+					...(auto_archive_duration !== undefined ? {auto_archive_duration} : {}),
+				},
+				{timeout: 60_000},
+			);
+			return text(`Created thread "${r.name}" (${r.id})${r.message_id ? ` and sent opening message (${r.message_id})` : ""}.`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_edit_thread",
+		"Renames, archives/unarchives, or locks/unlocks a thread (DM or server; encrypted names are sealed automatically).",
+		{
+			thread_id: id.describe("The thread's channel id"),
+			name: z.string().min(1).max(100).optional().describe("New title"),
+			archived: z.boolean().optional().describe("Archive (true) or reopen (false)"),
+			locked: z.boolean().optional().describe("Lock (true) or unlock (false)"),
+			auto_archive_duration: z.number().int().optional().describe("Minutes before auto-archive"),
+		},
+		async ({thread_id, name, archived, locked, auto_archive_duration}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const body = {
+				...(name !== undefined ? {name} : {}),
+				...(archived !== undefined ? {archived} : {}),
+				...(locked !== undefined ? {locked} : {}),
+				...(auto_archive_duration !== undefined ? {auto_archive_duration} : {}),
+			};
+			if (!Object.keys(body).length) return text("Nothing to change.");
+			await newer("API_REQUEST", {method: "PATCH", path: `/channels/${thread_id}`, body}, {timeout: 60_000});
+			return text(`Updated thread (${thread_id}).`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_pins",
+		"Lists pinned messages in a channel, thread, or DM (encrypted messages opened as you see them).",
+		{channel_id: id},
+		async ({channel_id}) => {
+			if (!(await can("messages.read"))) return text(notAllowed("read messages"));
+			const r = await newer("GET_PINS", {channel_id}, {timeout: 60_000});
+			const msgs = r.messages ?? [];
+			const where = r.channel_name ? `${r.channel_name} (${r.channel_id})` : r.channel_id;
+			return text(msgs.length ? `Pinned in ${where}:\n${msgs.map((m) => `${line(m)} (${m.id})`).join("\n")}` : `No pinned messages in ${where}.`);
+		},
+	);
+
+	tool(
+		"grumble_pin",
+		"Pins or unpins a message in a channel, thread, or DM.",
+		{
+			channel_id: id,
+			message_id: id,
+			unpin: z.boolean().optional().describe("Set true to unpin instead of pin"),
+		},
+		async ({channel_id, message_id, unpin = false}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			await newer("API_REQUEST", {method: unpin ? "DELETE" : "PUT", path: `/channels/${channel_id}/pins/${message_id}`}, {timeout: 60_000});
+			return text(unpin ? "Unpinned." : "Pinned.");
+		},
+		false,
 	);
 
 	tool(
@@ -259,12 +373,306 @@ export function registerTools(server, grumble) {
 		false,
 	);
 
+	// ---- channel, category, server, role, member, invite & DM management (auto-seals & unseals E2EE in the desktop app)
+
+	tool(
+		"grumble_create_channel",
+		"Creates a channel or category in a server. In encrypted servers, the name/topic are sealed automatically and the channel's E2EE keyring is created immediately.",
+		{
+			server_id: id.describe("The server id from grumble_servers"),
+			name: z.string().min(1).max(100).describe("Channel or category name"),
+			kind: z.enum(["text", "voice", "category", "announcements", "stage", "forum", "media"]).optional().describe("Channel kind (text if not said)"),
+			topic: z.string().max(1024).optional().describe("Channel topic/description"),
+			parent_id: id.optional().describe("Category id to place this channel inside"),
+			nsfw: z.boolean().optional(),
+			rate_limit_per_user: z.number().int().min(0).max(21600).optional().describe("Slowmode seconds"),
+			user_limit: z.number().int().min(0).max(99).optional().describe("Max users (voice/stage)"),
+		},
+		async ({server_id, name, kind = "text", topic, parent_id, nsfw, rate_limit_per_user, user_limit}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const body = {
+				name,
+				type: CHANNEL_KIND_TO_TYPE[kind],
+				...(topic !== undefined ? {topic} : {}),
+				...(parent_id !== undefined ? {parent_id} : {}),
+				...(nsfw !== undefined ? {nsfw} : {}),
+				...(rate_limit_per_user !== undefined ? {rate_limit_per_user} : {}),
+				...(user_limit !== undefined ? {user_limit} : {}),
+			};
+			const {data} = await newer("API_REQUEST", {method: "POST", path: `/guilds/${server_id}/channels`, body}, {timeout: 60_000});
+			return text(`Created ${kind} channel "${data?.name ?? name}" (${data?.id ?? "?"}).`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_edit_channel",
+		"Edits a channel or category's name, topic, parent category, position, slowmode, NSFW flag, or voice user limit (auto-seals E2EE names/topics in encrypted servers).",
+		{
+			channel_id: id,
+			name: z.string().min(1).max(100).optional(),
+			topic: z.string().max(1024).nullable().optional(),
+			parent_id: id.nullable().optional().describe("Category id, or null to uncategorise"),
+			position: z.number().int().min(0).optional(),
+			nsfw: z.boolean().optional(),
+			rate_limit_per_user: z.number().int().min(0).max(21600).optional(),
+			user_limit: z.number().int().min(0).max(99).optional(),
+		},
+		async ({channel_id, name, topic, parent_id, position, nsfw, rate_limit_per_user, user_limit}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const body = {
+				...(name !== undefined ? {name} : {}),
+				...(topic !== undefined ? {topic} : {}),
+				...(parent_id !== undefined ? {parent_id} : {}),
+				...(position !== undefined ? {position} : {}),
+				...(nsfw !== undefined ? {nsfw} : {}),
+				...(rate_limit_per_user !== undefined ? {rate_limit_per_user} : {}),
+				...(user_limit !== undefined ? {user_limit} : {}),
+			};
+			if (!Object.keys(body).length) return text("Nothing to change.");
+			await newer("API_REQUEST", {method: "PATCH", path: `/channels/${channel_id}`, body}, {timeout: 60_000});
+			return text(`Updated channel (${channel_id}).`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_delete_channel",
+		"Deletes a channel, category, or thread. Cannot be undone.",
+		{channel_id: id},
+		async ({channel_id}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			await newer("API_REQUEST", {method: "DELETE", path: `/channels/${channel_id}`}, {timeout: 60_000});
+			return text(`Deleted channel (${channel_id}).`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_create_server",
+		"Creates a new Grumble server owned by you and waits until it's ready to use.",
+		{name: z.string().min(2).max(100).describe("The server's name")},
+		async ({name}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const {data} = await newer("API_REQUEST", {method: "POST", path: "/guilds", body: {name}}, {timeout: 60_000});
+			return text(`Created server "${data?.name ?? name}" (${data?.id ?? "?"}).`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_edit_server",
+		"Updates a server's name, description, system channel, verification level, or default notification level.",
+		{
+			server_id: id,
+			name: z.string().min(2).max(100).optional(),
+			description: z.string().max(300).nullable().optional(),
+			system_channel_id: id.nullable().optional(),
+			verification_level: z.number().int().min(0).max(4).optional(),
+			default_message_notifications: z.number().int().min(0).max(1).optional().describe("0 = all messages, 1 = mentions only"),
+		},
+		async ({server_id, name, description, system_channel_id, verification_level, default_message_notifications}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const body = {
+				...(name !== undefined ? {name} : {}),
+				...(description !== undefined ? {description} : {}),
+				...(system_channel_id !== undefined ? {system_channel_id} : {}),
+				...(verification_level !== undefined ? {verification_level} : {}),
+				...(default_message_notifications !== undefined ? {default_message_notifications} : {}),
+			};
+			if (!Object.keys(body).length) return text("Nothing to change.");
+			await newer("API_REQUEST", {method: "PATCH", path: `/guilds/${server_id}`, body}, {timeout: 60_000});
+			return text(`Updated server (${server_id}).`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_roles",
+		"Lists a server's roles (ids, decrypted names, colours, positions, hoist/mentionable flags, and permission bitfields).",
+		{server_id: id},
+		async ({server_id}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const {data} = await newer("API_REQUEST", {method: "GET", path: `/guilds/${server_id}/roles`}, {timeout: 60_000});
+			const list = Array.isArray(data) ? [...data].sort((a, b) => (b.position ?? 0) - (a.position ?? 0)) : [];
+			if (!list.length) return text("No roles.");
+			return text(
+				list
+					.map((r) => {
+						const col = r.color ? ` #${Number(r.color).toString(16).padStart(6, "0")}` : "";
+						const flags = [r.hoist ? "hoisted" : "", r.mentionable ? "mentionable" : ""].filter(Boolean).join(", ");
+						return `${r.id}  ${r.name}${col}${flags ? `  (${flags})` : ""}  perms=${r.permissions ?? "0"}`;
+					})
+					.join("\n"),
+			);
+		},
+	);
+
+	tool(
+		"grumble_manage_role",
+		"Creates, edits, or deletes a role in a server (auto-seals E2EE role names in encrypted servers).",
+		{
+			action: z.enum(["create", "edit", "delete"]),
+			server_id: id,
+			role_id: id.optional().describe("Required for edit and delete"),
+			name: z.string().min(1).max(100).optional(),
+			color: z.union([z.number().int().min(0).max(0xffffff), hex]).optional().describe("Hex colour #rrggbb or integer"),
+			permissions: z.string().regex(/^\d+$/).optional().describe("Decimal permission bitfield string"),
+			hoist: z.boolean().optional().describe("Display role separately in member list"),
+			mentionable: z.boolean().optional(),
+		},
+		async ({action, server_id, role_id, name, color, permissions, hoist, mentionable}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const colorInt = typeof color === "string" ? parseInt(color.slice(1), 16) : color;
+			if (action === "delete") {
+				if (!role_id) return text("role_id is required to delete a role.");
+				await newer("API_REQUEST", {method: "DELETE", path: `/guilds/${server_id}/roles/${role_id}`}, {timeout: 60_000});
+				return text(`Deleted role (${role_id}).`);
+			}
+			const body = {
+				...(name !== undefined ? {name} : {}),
+				...(colorInt !== undefined ? {color: colorInt} : {}),
+				...(permissions !== undefined ? {permissions} : {}),
+				...(hoist !== undefined ? {hoist} : {}),
+				...(mentionable !== undefined ? {mentionable} : {}),
+			};
+			if (action === "create") {
+				const {data} = await newer("API_REQUEST", {method: "POST", path: `/guilds/${server_id}/roles`, body}, {timeout: 60_000});
+				return text(`Created role "${data?.name ?? name ?? "new role"}" (${data?.id ?? "?"}).`);
+			}
+			if (!role_id) return text("role_id is required to edit a role.");
+			await newer("API_REQUEST", {method: "PATCH", path: `/guilds/${server_id}/roles/${role_id}`, body}, {timeout: 60_000});
+			return text(`Updated role (${role_id}).`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_members",
+		"Lists or searches members in a server (user ids, usernames, decrypted nicknames, and role ids).",
+		{
+			server_id: id,
+			query: z.string().max(100).optional().describe("Optional username/display-name search"),
+			limit: z.number().int().min(1).max(100).optional().describe("How many (50 if not said)"),
+		},
+		async ({server_id, query, limit = 50}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const p = query?.trim()
+				? `/guilds/${server_id}/members/search?query=${encodeURIComponent(query.trim())}&limit=${limit}`
+				: `/guilds/${server_id}/members?limit=${limit}`;
+			const {data} = await newer("API_REQUEST", {method: "GET", path: p}, {timeout: 60_000});
+			const list = Array.isArray(data) ? data : [];
+			if (!list.length) return text("No members found.");
+			return text(
+				list
+					.map((m) => {
+						const u = m.user;
+						const nick = m.nick ? ` [nick: ${m.nick}]` : "";
+						const roles = (m.roles ?? []).length ? `  roles=[${m.roles.join(",")}]` : "";
+						return `${u?.id ?? "?"}  ${nameOf(u)}${nick}${roles}`;
+					})
+					.join("\n"),
+			);
+		},
+	);
+
+	tool(
+		"grumble_manage_member",
+		"Manages a server member: set nickname, assign/remove a role, timeout (minutes, or 0 to clear), kick, ban, or unban (auto-seals E2EE nicknames).",
+		{
+			server_id: id,
+			user_id: z.union([id, z.literal("@me")]).describe('Member user id, or "@me" for your own nickname'),
+			action: z.enum(["update", "add_role", "remove_role", "kick", "ban", "unban"]).optional().describe("What to do (update if not said)"),
+			nick: z.string().max(32).nullable().optional().describe("New nickname, or null to clear (for action=update)"),
+			role_id: id.optional().describe("Role id (required for add_role / remove_role)"),
+			timeout_minutes: z.number().int().min(0).max(40320).optional().describe("Timeout duration in minutes, or 0 to clear (for action=update)"),
+			delete_message_seconds: z.number().int().min(0).max(604800).optional().describe("Seconds of recent messages to delete on ban"),
+		},
+		async ({server_id, user_id, action = "update", nick, role_id, timeout_minutes, delete_message_seconds}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			if (action === "add_role" || action === "remove_role") {
+				if (!role_id) return text("role_id is required.");
+				await newer("API_REQUEST", {method: action === "add_role" ? "PUT" : "DELETE", path: `/guilds/${server_id}/members/${user_id}/roles/${role_id}`}, {timeout: 60_000});
+				return text(action === "add_role" ? `Added role ${role_id} to ${user_id}.` : `Removed role ${role_id} from ${user_id}.`);
+			}
+			if (action === "kick") {
+				await newer("API_REQUEST", {method: "DELETE", path: `/guilds/${server_id}/members/${user_id}`}, {timeout: 60_000});
+				return text(`Kicked ${user_id}.`);
+			}
+			if (action === "ban") {
+				const body = delete_message_seconds ? {delete_message_seconds} : {};
+				await newer("API_REQUEST", {method: "PUT", path: `/guilds/${server_id}/bans/${user_id}`, body}, {timeout: 60_000});
+				return text(`Banned ${user_id}.`);
+			}
+			if (action === "unban") {
+				await newer("API_REQUEST", {method: "DELETE", path: `/guilds/${server_id}/bans/${user_id}`}, {timeout: 60_000});
+				return text(`Unbanned ${user_id}.`);
+			}
+			const body = {
+				...(nick !== undefined ? {nick} : {}),
+				...(timeout_minutes !== undefined
+					? {communication_disabled_until: timeout_minutes === 0 ? null : new Date(Date.now() + timeout_minutes * 60_000).toISOString()}
+					: {}),
+			};
+			if (!Object.keys(body).length) return text("Nothing to update.");
+			await newer("API_REQUEST", {method: "PATCH", path: `/guilds/${server_id}/members/${user_id}`, body}, {timeout: 60_000});
+			return text(`Updated member ${user_id}.`);
+		},
+		false,
+	);
+
+	tool(
+		"grumble_invites",
+		"Lists a server's or channel's invites, creates a new invite for a channel, or revokes an invite by code.",
+		{
+			action: z.enum(["list", "create", "delete"]),
+			server_id: id.optional().describe("Server id (for action=list across the whole server)"),
+			channel_id: id.optional().describe("Channel id (for action=create, or action=list for one channel)"),
+			code: z.string().min(2).max(64).optional().describe("Invite code (required for action=delete)"),
+			max_age: z.number().int().min(0).max(604800).optional().describe("Expiry in seconds (0 = never)"),
+			max_uses: z.number().int().min(0).max(100).optional().describe("Max uses (0 = unlimited)"),
+			temporary: z.boolean().optional(),
+		},
+		async ({action, server_id, channel_id, code, max_age = 0, max_uses = 0, temporary = false}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			if (action === "create") {
+				if (!channel_id) return text("channel_id is required to create an invite.");
+				const {data} = await newer("API_REQUEST", {method: "POST", path: `/channels/${channel_id}/invites`, body: {max_age, max_uses, temporary}}, {timeout: 60_000});
+				return text(`Created invite: ${data?.code ?? "?"} (https://grumble.gg/invite/${data?.code ?? ""})`);
+			}
+			if (action === "delete") {
+				if (!code) return text("code is required to delete an invite.");
+				await newer("API_REQUEST", {method: "DELETE", path: `/invites/${encodeURIComponent(code)}`}, {timeout: 60_000});
+				return text(`Revoked invite ${code}.`);
+			}
+			const p = channel_id ? `/channels/${channel_id}/invites` : server_id ? `/guilds/${server_id}/invites` : null;
+			if (!p) return text("Give server_id or channel_id to list invites.");
+			const {data} = await newer("API_REQUEST", {method: "GET", path: p}, {timeout: 60_000});
+			const list = Array.isArray(data) ? data : [];
+			return text(list.length ? list.map((i) => `${i.code}  channel=${i.channel?.id ?? "?"}  uses=${i.uses ?? 0}/${i.max_uses || "∞"}`).join("\n") : "No invites.");
+		},
+		false,
+	);
+
+	tool(
+		"grumble_open_dm",
+		"Opens (or creates) a DM or group DM with one or more users, returning its channel_id for grumble_read, grumble_send, or grumble_threads.",
+		{user_ids: z.array(id).min(1).max(10).describe("User id(s) to open a DM or group DM with")},
+		async ({user_ids}) => {
+			if (!(await can("act"))) return text(notAllowed("act as you"));
+			const body = user_ids.length === 1 ? {recipient_id: user_ids[0], recipients: user_ids} : {recipients: user_ids};
+			const {data} = await newer("API_REQUEST", {method: "POST", path: "/users/@me/channels", body}, {timeout: 60_000});
+			return text(`DM channel ready (${data?.id ?? "?"}).`);
+		},
+		false,
+	);
+
 	tool(
 		"grumble_request",
-		"Anything else you can do in Grumble, as you: a request to Grumble's API (Discord's shapes, docs at grumble.gg/developers/docs), made by the desktop app for you. For example PATCH /users/@me/settings, PUT /users/@me/relationships/{id}, POST /guilds/{id}/channels. Never your keys, signing in, your password or deleting your account. Messages and reactions go through grumble_send and grumble_react, which keep encrypted ones encrypted.",
+		"Anything else you can do in Grumble, as you: a request to Grumble's API (Discord's shapes, docs at grumble.gg/developers/docs), made by the desktop app for you. Name/topic/role/member/event/AutoMod/DM-thread writes are sealed automatically for E2EE (and new encrypted channels get their keyring), and encrypted GET responses for channels, threads (/channels/{id}/threads/search), roles, members, and AutoMod rules are opened automatically. Never your keys, signing in, your password or deleting your account. Messages and reactions go through grumble_send and grumble_react.",
 		{
 			method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
-			path: z.string().min(2).max(500).describe("The API path, e.g. /users/@me"),
+			path: z.string().min(2).max(500).describe("The API path, e.g. /users/@me or /channels/{id}/threads/search"),
 			body: z.record(z.string(), z.unknown()).optional().describe("The JSON body, if any"),
 		},
 		async ({method, path: at, body}) => {

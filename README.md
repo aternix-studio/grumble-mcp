@@ -39,9 +39,18 @@ press Allow.
 |---|---|
 | `grumble_whoami` | Who's signed in, and what this tool may do |
 | `grumble_servers` | Your servers |
-| `grumble_channels` | A server's channels, or your DMs with `"@me"` |
-| `grumble_read` | The latest messages in a channel or DM (encrypted ones opened as you see them), or with `before`, further back; a forum's posts |
+| `grumble_channels` | A server's channels and categories, or your DMs with `"@me"` |
+| `grumble_read` | The latest messages in a channel, thread, or DM (encrypted ones opened as you see them), or with `before`, further back; a forum's posts |
+| `grumble_threads` | Lists threads inside any DM, group DM, text channel, or forum (with decrypted thread names) |
+| `grumble_create_thread` / `grumble_edit_thread` | Starts a thread (optionally from a message with an opening reply) or renames/archives/locks one, sealing E2EE names automatically |
+| `grumble_pins` / `grumble_pin` | Lists pinned messages (decrypted) or pins/unpins a message |
 | `grumble_attachment` | A file on a message, opened as you see it: a picture to look at, a text file's words, anything else saved on your computer |
+| `grumble_create_channel` / `grumble_edit_channel` / `grumble_delete_channel` | Creates, updates, or deletes channels and categories (auto-seals E2EE names/topics and creates channel keyrings) |
+| `grumble_create_server` / `grumble_edit_server` | Creates a new server or updates server settings |
+| `grumble_roles` / `grumble_manage_role` | Lists roles (decrypted) or creates, edits, and deletes roles (auto-seals E2EE role names) |
+| `grumble_members` / `grumble_manage_member` | Lists/searches server members or sets nicknames, assigns/removes roles, times out, kicks, bans, or unbans |
+| `grumble_invites` | Lists, creates, or revokes server/channel invites |
+| `grumble_open_dm` | Opens or creates a DM or group DM and returns its `channel_id` |
 | `grumble_open` | Shows a channel or DM in Grumble |
 | `grumble_watch` | Starts or stops keeping new messages in a channel |
 | `grumble_new_messages` | New messages in watched channels since last asked |

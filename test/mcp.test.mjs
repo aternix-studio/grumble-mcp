@@ -39,28 +39,44 @@ test("a coding agent uses Grumble through grumble-mcp", async () => {
 			[
 				"grumble_attachment",
 				"grumble_channels",
+				"grumble_create_channel",
+				"grumble_create_server",
+				"grumble_create_thread",
 				"grumble_delete",
+				"grumble_delete_channel",
 				"grumble_draft",
 				"grumble_edit",
+				"grumble_edit_channel",
+				"grumble_edit_server",
+				"grumble_edit_thread",
+				"grumble_invites",
 				"grumble_join_voice",
 				"grumble_leave_voice",
 				"grumble_make_cosmetic",
 				"grumble_make_filter",
 				"grumble_make_theme",
+				"grumble_manage_member",
+				"grumble_manage_role",
+				"grumble_members",
 				"grumble_my_creations",
 				"grumble_new_messages",
 				"grumble_notifications",
 				"grumble_open",
 				"grumble_open_creation",
+				"grumble_open_dm",
+				"grumble_pin",
+				"grumble_pins",
 				"grumble_react",
 				"grumble_read",
 				"grumble_request",
+				"grumble_roles",
 				"grumble_search",
 				"grumble_send",
 				"grumble_servers",
 				"grumble_set_status",
 				"grumble_set_voice",
 				"grumble_status",
+				"grumble_threads",
 				"grumble_unreact",
 				"grumble_unread",
 				"grumble_voice",
@@ -174,6 +190,28 @@ test("a coding agent uses Grumble through grumble-mcp", async () => {
 		const kept2 = await call("grumble_request", {method: "POST", path: "/users/@me/delete"});
 		assert.equal(kept2.error, true);
 		assert.match(kept2.text, /stays yours to do/);
+
+		// threads (DM & channel), pins, channel/server/role/member/invite/DM management
+		assert.match((await call("grumble_read", {channel_id: "500"})).text, /\[thread: "Printer plans" \(501, 3 replies\)\]/);
+		assert.match((await call("grumble_threads", {channel_id: "500"})).text, /501 {2}Printer plans {2}3 replies/);
+		assert.match((await call("grumble_create_thread", {channel_id: "500", name: "New build", content: "first!"})).text, /Created thread "New build" \(502\) and sent opening message \(503\)/);
+		assert.match((await call("grumble_edit_thread", {thread_id: "502", archived: true})).text, /Updated thread \(502\)/);
+		assert.match((await call("grumble_pins", {channel_id: "200"})).text, /Pinned in general \(200\):\n\[2026-11-11 08:00\] Wren \(@wren\): morning \(1\)/);
+		assert.match((await call("grumble_pin", {channel_id: "200", message_id: "1"})).text, /^Pinned\.$/);
+		assert.match((await call("grumble_pin", {channel_id: "200", message_id: "1", unpin: true})).text, /^Unpinned\.$/);
+		assert.match((await call("grumble_create_channel", {server_id: "100", name: "dev-chat", kind: "text", topic: "builds"})).text, /Created text channel "dev-chat" \(205\)/);
+		assert.deepEqual(fake.seen.args.API_REQUEST, {method: "POST", path: "/guilds/100/channels", body: {name: "dev-chat", type: 0, topic: "builds"}});
+		assert.match((await call("grumble_edit_channel", {channel_id: "205", name: "dev-ops"})).text, /Updated channel \(205\)/);
+		assert.match((await call("grumble_delete_channel", {channel_id: "205"})).text, /Deleted channel \(205\)/);
+		assert.match((await call("grumble_create_server", {name: "Lab HQ"})).text, /Created server "Lab HQ" \(101\)/);
+		assert.match((await call("grumble_edit_server", {server_id: "101", name: "Lab HQ v2"})).text, /Updated server \(101\)/);
+		assert.match((await call("grumble_roles", {server_id: "100"})).text, /300 {2}Admins #f47c3c {2}\(hoisted\) {2}perms=8/);
+		assert.match((await call("grumble_manage_role", {action: "create", server_id: "100", name: "Mods", color: "#55aaee"})).text, /Created role "Mods" \(301\)/);
+		assert.match((await call("grumble_members", {server_id: "100"})).text, /42 {2}Wren \(@wren\) \[nick: Chief\] {2}roles=\[300\]/);
+		assert.match((await call("grumble_manage_member", {server_id: "100", user_id: "42", action: "add_role", role_id: "301"})).text, /Added role 301 to 42/);
+		assert.match((await call("grumble_invites", {action: "create", channel_id: "200"})).text, /Created invite: owl123/);
+		assert.match((await call("grumble_invites", {action: "list", server_id: "100"})).text, /owl123 {2}channel=200 {2}uses=1\/10/);
+		assert.match((await call("grumble_open_dm", {user_ids: ["7"]})).text, /DM channel ready \(505\)/);
 
 		// Grumble restarted: it connects again by itself, with the same sign-in, watching what it watched
 		fake.dropEveryone();

@@ -21,7 +21,7 @@ const server = new McpServer(
 	{name: "grumble", version},
 	{
 		instructions:
-			"Grumble is a chat app. These tools use the Grumble desktop app on this computer as its user, for what they allowed. Find ids with grumble_servers and grumble_channels (\"@me\" for DMs), read with grumble_read. The first tool used asks the user to allow it in Grumble's window: tell them to look there.",
+			"Grumble is a chat app. These tools use the Grumble desktop app on this computer as its user, for what they allowed. Find ids with grumble_servers, grumble_channels (\"@me\" for DMs), and grumble_threads (works on any DM, text, or forum channel). Read channels, DMs, or threads with grumble_read (pass any thread id as channel_id). Channel/server/role/member/invite management and E2EE sealing/unsealing are handled automatically by the desktop app. The first tool used asks the user to allow it in Grumble's window: tell them to look there.",
 	},
 );
 registerTools(server, grumble);
